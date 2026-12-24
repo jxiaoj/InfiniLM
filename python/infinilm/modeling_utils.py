@@ -345,18 +345,25 @@ def load_model_state_dict_by_file(
         )
     )
 
+    strict_identity = model_type in _STRICT_BF16_IDENTITY_MODELS
+    index_label = "ERNIE" if is_ernie else model_type
     index_file_path = os.path.join(model_path, "model.safetensors.index.json")
     weight_map = None
     if os.path.exists(index_file_path):
         print(f"Found index file: {index_file_path}. Loading shards by index.")
         with open(index_file_path, "r") as f:
             index_data = (
-                json.load(f, object_pairs_hook=_ernie_unique_index)
-                if is_ernie
+                json.load(
+                    f,
+                    object_pairs_hook=lambda pairs: _unique_checkpoint_index(
+                        pairs, index_label
+                    ),
+                )
+                if is_ernie or strict_identity
                 else json.load(f)
             )
         weight_map = index_data.get("weight_map", {})
-        if is_ernie:
+        if is_ernie or strict_identity:
             if (
                 not isinstance(weight_map, dict)
                 or not weight_map
@@ -366,7 +373,7 @@ def load_model_state_dict_by_file(
                 )
             ):
                 raise ValueError(
-                    "ERNIE checkpoint index requires a nonempty string weight_map"
+                    f"{index_label} checkpoint index requires a nonempty string weight_map"
                 )
             root = os.path.realpath(model_path)
             resolved = {}
@@ -377,7 +384,7 @@ def load_model_state_dict_by_file(
                     or os.path.commonpath((root, file_path)) != root
                 ):
                     raise ValueError(
-                        "ERNIE checkpoint shard must stay within the model directory"
+                        f"{index_label} checkpoint shard must stay within the model directory"
                     )
                 resolved[name] = file_path
             weight_map = resolved
@@ -388,6 +395,13 @@ def load_model_state_dict_by_file(
     else:
         print("No index file found. Scanning all safetensors files...")
         file_list = sorted(glob.glob(os.path.join(model_path, "*.safetensors")))
+    if strict_identity:
+        shapes = {
+            name: tuple(parameter.shape)
+            for parameters in model.state_dict()
+            for name, parameter in parameters.items()
+        }
+        _validate_bf16_identity(file_list, weight_map, shapes)
     is_bin = not file_list
 
     def checkpoint_batches():
@@ -947,11 +961,38 @@ def _remap_qwen3_5(state_dict, config, *, defer_tie=False):
     return state_dict
 
 
-def _ernie_unique_index(pairs):
+# These checkpoints bind every tensor by its original name, without casting.
+_STRICT_BF16_IDENTITY_MODELS = {"gemma4_unified"}
+
+
+def _validate_bf16_identity(file_list, weight_map, shapes):
+    """Validate all shards before publishing any storage to the engine."""
+    seen = set()
+    for path in file_list:
+        with SafeTensorsMmap(path) as shard:
+            for name, info in shard.tensors.items():
+                if name in seen or name not in shapes:
+                    raise ValueError(
+                        f"Duplicate or unexpected checkpoint tensor: {name}"
+                    )
+                if weight_map is not None and weight_map.get(name) != path:
+                    raise ValueError(f"Wrong checkpoint shard for {name}")
+                if info.shape != shapes[name] or info.dtype != "BF16":
+                    raise ValueError(
+                        f"Invalid shape or dtype for {name}: {info.shape}, {info.dtype}"
+                    )
+                seen.add(name)
+    if seen != set(shapes) or (weight_map is not None and seen != set(weight_map)):
+        raise ValueError(
+            f"Incomplete checkpoint or inconsistent index: {sorted(set(shapes) - seen)}"
+        )
+
+
+def _unique_checkpoint_index(pairs, label):
     result = {}
     for key, value in pairs:
         if key in result:
-            raise ValueError(f"Duplicate ERNIE checkpoint index key: {key}")
+            raise ValueError(f"Duplicate {label} checkpoint index key: {key}")
         result[key] = value
     return result
 

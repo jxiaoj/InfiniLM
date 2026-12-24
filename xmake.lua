@@ -118,7 +118,26 @@ target("infinilm_runtime")
     end)
 target_end()
 
+local hpcc = os.getenv("HPCC_PATH")
 target("_infinilm")
+    if hpcc then
+        add_files("csrc/models/gemma4_unified/gemma4_unified_text.cpp", {defines = "INFINILM_HPCC"})
+        add_linkdirs(path.join(hpcc, "lib"))
+        add_links("hcruntime")
+        before_build(function (target)
+            import("core.project.depend")
+            local dir = "csrc/models/gemma4_unified"
+            local source = path.join(dir, "gemma4_unified_attention.cu")
+            local object = target:objectfile(source)
+            table.insert(target:objectfiles(), object)
+            depend.on_changed(function ()
+                os.mkdir(path.directory(object))
+                os.vrunv(path.join(os.getenv("HPCC_PATH"), "htgpu_llvm/bin/htcc"),
+                         {"-std=c++17", "-O3", "-fPIC", "-c", source, "-o", object})
+            end, {files = {source, path.join(dir, "gemma4_unified_kernels.hpp")},
+                  dependfile = target:dependfile(object), changed = not os.isfile(object)})
+        end)
+    end
     if PYBIND11_INCLUDE then
         add_includedirs(PYBIND11_INCLUDE)
         if PYTHON_INCLUDE_DIR then
