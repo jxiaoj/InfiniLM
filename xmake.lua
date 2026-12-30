@@ -123,7 +123,7 @@ target("_infinilm")
     if hpcc then
         add_files("csrc/models/gemma4_unified/gemma4_unified_text.cpp", {defines = "INFINILM_HPCC"})
         add_linkdirs(path.join(hpcc, "lib"))
-        add_links("hcruntime")
+        add_links("hcblas", "hcruntime")
         before_build(function (target)
             import("core.project.depend")
             local dir = "csrc/models/gemma4_unified"

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "gemma4_unified_kernels.hpp"
 #include <cstddef>
 #include <nlohmann/json.hpp>
 #include <vector>
@@ -14,6 +15,7 @@ struct AttentionConfig {
     bool reuse_key_projection;
     double theta;
     size_t rotary_dim;
+    kernels::RotaryFrequencies frequencies;
 };
 
 struct UnifiedConfig {
@@ -25,6 +27,8 @@ struct UnifiedConfig {
     double logit_cap;
     size_t image_patch_size;
     size_t audio_samples_per_token;
+    double vision_rms_eps, audio_rms_eps;
+    int64_t pad_token_id;
     bool bidirectional_vision;
     std::vector<AttentionConfig> layers;
 

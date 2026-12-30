@@ -21,9 +21,18 @@ public:
                      backends::AttentionBackend backend, const engine::distributed::RankInfo &rank) override;
 
 private:
+    struct LayerNorm {
+        runtime::Tensor weight, bias;
+    };
+    struct {
+        LayerNorm patch_ln1, patch_ln2, pos_norm;
+        runtime::Tensor dense, bias, position, projection;
+    } vision_;
+    runtime::Tensor audio_projection_;
     UnifiedConfig geometry_;
     runtime::Tensor embedding_, final_norm_;
     std::vector<DecoderWeights> layers_;
     void bind_checkpoint(runtime::Runtime &runtime);
+    void merge_media(runtime::Runtime &runtime, const Input &input, const runtime::Tensor &embeddings) const;
 };
 } // namespace infinilm::models::gemma4_unified

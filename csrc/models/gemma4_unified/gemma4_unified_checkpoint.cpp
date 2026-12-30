@@ -37,21 +37,22 @@ void Gemma4UnifiedForConditionalGeneration::bind_checkpoint(runtime::Runtime &ru
         w.down = bind(layer + "mlp.down_proj.weight", {hidden, intermediate});
         w.scalar = bind(layer + "layer_scalar", {1});
     }
-    // Keep media parameters in the strict loading transaction even for text requests.
+    // The checkpoint uses the original vision_embedder and embed_vision prefixes.
     const auto &root = model_config_->get_config_json();
     const auto &vision = root.at("vision_config");
     const size_t dim = vision.at("mm_embed_dim").get<size_t>();
     const size_t patch = 3 * geometry_.image_patch_size * geometry_.image_patch_size;
-    bind("model.embed_audio.embedding_projection.weight", {hidden, root.at("audio_config").at("audio_embed_dim").get<size_t>()});
-    bind("model.embed_vision.embedding_projection.weight", {hidden, dim});
+    audio_projection_ = bind("model.embed_audio.embedding_projection.weight", {hidden, geometry_.audio_samples_per_token});
+    vision_.projection = bind("model.embed_vision.embedding_projection.weight", {hidden, dim});
     const std::string image = "model.vision_embedder.";
-    bind(image + "patch_dense.weight", {dim, patch});
-    bind(image + "patch_dense.bias", {dim});
-    bind(image + "pos_embedding", {vision.at("mm_posemb_size").get<size_t>(), 2, dim});
-    for (const auto *param : {"weight", "bias"}) {
-        bind(image + "patch_ln1." + param, {patch});
-        bind(image + "patch_ln2." + param, {dim});
-        bind(image + "pos_norm." + param, {dim});
-    }
+    vision_.dense = bind(image + "patch_dense.weight", {dim, patch});
+    vision_.bias = bind(image + "patch_dense.bias", {dim});
+    vision_.position = bind(image + "pos_embedding", {vision.at("mm_posemb_size").get<size_t>(), 2, dim});
+    const auto layer_norm = [&](const std::string &name, size_t width) {
+        return LayerNorm{bind(image + name + ".weight", {width}), bind(image + name + ".bias", {width})};
+    };
+    vision_.patch_ln1 = layer_norm("patch_ln1", patch);
+    vision_.patch_ln2 = layer_norm("patch_ln2", dim);
+    vision_.pos_norm = layer_norm("pos_norm", dim);
 }
 } // namespace infinilm::models::gemma4_unified

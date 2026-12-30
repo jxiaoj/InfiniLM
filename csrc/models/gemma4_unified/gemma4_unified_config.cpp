@@ -37,9 +37,26 @@ AttentionConfig attention_config(const Json &text, bool full) {
     if (q % kv || dim > 512 || dim % 2 || factor > 1 || rotary < 2 || std::fmod(rotary, 2.0) != 0) {
         throw std::invalid_argument("Invalid Gemma 4 Unified attention or rotary dimensions.");
     }
-    return {q, kv, dim, full ? 0 : dimension(text, "sliding_window"),
-            full && text.at("attention_k_eq_v").get<bool>(), positive(rope, "rope_theta"),
-            static_cast<size_t>(rotary)};
+    AttentionConfig spec{q, kv, dim, full ? 0 : dimension(text, "sliding_window"), full && text.at("attention_k_eq_v").get<bool>(), positive(rope, "rope_theta"), static_cast<size_t>(rotary), {}};
+    const auto count = spec.rotary_dim / 2;
+    if (rope.contains("inv_freq")) {
+        const auto &values = rope.at("inv_freq");
+        if (!values.is_array() || values.size() != count) {
+            throw std::invalid_argument("Unexpected number of RoPE frequencies.");
+        }
+        for (size_t i = 0; i < count; ++i) {
+            const float value = values.at(i).get<float>();
+            if (!std::isfinite(value) || value <= 0) {
+                throw std::invalid_argument("Invalid RoPE inverse frequency.");
+            }
+            spec.frequencies.values[i] = value;
+        }
+    } else {
+        for (size_t i = 0; i < count; ++i) {
+            spec.frequencies.values[i] = 1.f / std::pow(static_cast<float>(spec.theta), 2.f * i / dim);
+        }
+    }
+    return spec;
 }
 } // namespace
 
@@ -67,6 +84,15 @@ UnifiedConfig::UnifiedConfig(const nlohmann::json &root) {
     logit_cap = positive(text, "final_logit_softcapping");
     image_patch_size = dimension(vision, "model_patch_size");
     audio_samples_per_token = dimension(audio, "audio_samples_per_token");
+    vision_rms_eps = positive(vision, "rms_norm_eps");
+    audio_rms_eps = positive(audio, "rms_norm_eps");
+    pad_token_id = text.at("pad_token_id").get<int64_t>();
+    if (pad_token_id < 0 || static_cast<size_t>(pad_token_id) >= vocab_size
+        || dimension(audio, "audio_embed_dim") != audio_samples_per_token
+        || dimension(audio, "output_proj_dims") != audio_samples_per_token
+        || dimension(vision, "output_proj_dims") != dimension(vision, "mm_embed_dim")) {
+        throw std::invalid_argument("Invalid Gemma 4 Unified media dimensions or padding ID.");
+    }
     const auto &mode = text.at("use_bidirectional_attention");
     if (!mode.is_null() && mode != "vision") {
         throw std::invalid_argument("Unsupported bidirectional attention mode.");

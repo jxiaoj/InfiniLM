@@ -99,6 +99,15 @@ public:
 
         std::optional<nsa::Snapshot> nsa_owner_snapshot;
 
+        /// Per-image patch coordinates, in the same order as `pixel_values`.
+        std::optional<std::vector<infinilm::runtime::Tensor>> image_position_ids;
+        /// Valid feature frames for each audio clip, without padding.
+        std::optional<std::vector<infinilm::runtime::Tensor>> input_features;
+        /// Flattened [start, end) audio token ranges in the packed language sequence.
+        std::optional<std::vector<size_t>> audio_token_ranges;
+        /// Static per-request attention length, including the requested continuation.
+        size_t static_attention_length{0};
+
         infinilm::InfinilmModel::Input to_model_input(
             infinilm::runtime::Device device,
             ForwardContext &forward_context,

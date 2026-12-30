@@ -754,7 +754,10 @@ class LLM:
                     content, add_generation_prompt=True
                 )
 
-                mm_inputs = resolve_multimodal_inputs(content)
+                mm_inputs = resolve_multimodal_inputs(
+                    content,
+                    audio_loader=getattr(self.engine.processor, "load_audio", None),
+                )
 
                 has_multimodal_inputs = any(
                     mm_inputs[key] for key in ("images", "videos", "audios")
@@ -1259,7 +1262,10 @@ class AsyncLLMEngine:
                 chat_template_kwargs=chat_template_kwargs,
             )
 
-            mm_inputs = resolve_multimodal_inputs(messages)
+            mm_inputs = resolve_multimodal_inputs(
+                messages,
+                audio_loader=getattr(self.engine.processor, "load_audio", None),
+            )
 
             has_multimodal_inputs = any(
                 mm_inputs[key] for key in ("images", "videos", "audios")

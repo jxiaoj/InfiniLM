@@ -161,6 +161,28 @@ def read_hf_config(model_path):
     elif config_dict.get("model_type") == "mamba":
         config_dict.setdefault("tie_word_embeddings", True)
     config_dict = _normalize_videonsa_config(config_dict)
+    if config_dict["model_type"] == "gemma4_unified":
+        # Derive static configuration coefficients once, before constructing
+        # the engine. HF initializes these FP32 constants with host vector pow.
+        # Never copy position IDs, hidden states or the KV cache to the host.
+        try:
+            import torch
+        except ImportError:
+            return config_dict
+        text = config_dict["text_config"]
+        for name, field in (
+            ("sliding_attention", "head_dim"),
+            ("full_attention", "global_head_dim"),
+        ):
+            rope = text["rope_parameters"][name]
+            width = text[field]
+            rotary = int(width * rope.get("partial_rotary_factor", 1.0))
+            if width <= 0 or width > 512 or not 2 <= rotary <= width or rotary % 2:
+                raise ValueError("Invalid Gemma 4 Unified rotary dimensions.")
+            exponent = (
+                torch.arange(0, rotary, 2, dtype=torch.float32, device="cpu") / width
+            )
+            rope["inv_freq"] = (1.0 / (rope["rope_theta"] ** exponent)).tolist()
 
     return config_dict
 
@@ -336,6 +358,10 @@ class InferEngine(_infinilm.InferEngine):
         image_grid_thw=None,
         image_req_ids=None,
         visual_token_ranges=None,
+        image_position_ids=None,
+        input_features=None,
+        audio_token_ranges=None,
+        static_attention_length=0,
         target_hidden_states=None,
         sample_all_positions=False,
         temperature=None,
@@ -397,6 +423,10 @@ class InferEngine(_infinilm.InferEngine):
             image_grid_thw=image_grid_thw,
             image_req_ids=image_req_ids,
             visual_token_ranges=visual_token_ranges,
+            image_position_ids=convert_tensor_list(image_position_ids),
+            input_features=convert_tensor_list(input_features),
+            audio_token_ranges=audio_token_ranges,
+            static_attention_length=static_attention_length,
             target_hidden_states=target_hidden_states,
             sample_all_positions=sample_all_positions,
             temperature=temperature,
@@ -426,6 +456,10 @@ class InferEngine(_infinilm.InferEngine):
         image_grid_thw=None,
         image_req_ids=None,
         visual_token_ranges=None,
+        image_position_ids=None,
+        input_features=None,
+        audio_token_ranges=None,
+        static_attention_length=0,
         target_hidden_states=None,
         temperature=None,
         top_k=None,
@@ -501,6 +535,10 @@ class InferEngine(_infinilm.InferEngine):
                         image_grid_thw=image_grid_thw,
                         image_req_ids=image_req_ids,
                         visual_token_ranges=visual_token_ranges,
+                        image_position_ids=image_position_ids,
+                        input_features=input_features,
+                        audio_token_ranges=audio_token_ranges,
+                        static_attention_length=static_attention_length,
                         target_hidden_states=target_hidden_states,
                         temperature=temperature,
                         top_k=top_k,
@@ -532,6 +570,10 @@ class InferEngine(_infinilm.InferEngine):
         tgt_sizes=None,
         image_req_ids=None,
         visual_token_ranges=None,
+        image_position_ids=None,
+        input_features=None,
+        audio_token_ranges=None,
+        static_attention_length=0,
         target_hidden_states=None,
         sample_all_positions=True,
         temperature=None,
@@ -555,6 +597,10 @@ class InferEngine(_infinilm.InferEngine):
                     tgt_sizes=tgt_sizes,
                     image_req_ids=image_req_ids,
                     visual_token_ranges=visual_token_ranges,
+                    image_position_ids=image_position_ids,
+                    input_features=input_features,
+                    audio_token_ranges=audio_token_ranges,
+                    static_attention_length=static_attention_length,
                     target_hidden_states=target_hidden_states,
                     sample_all_positions=sample_all_positions,
                     temperature=temperature,
@@ -583,6 +629,10 @@ class InferEngine(_infinilm.InferEngine):
         tgt_sizes=None,
         image_grid_thw=None,
         image_req_ids=None,
+        visual_token_ranges=None,
+        image_position_ids=None,
+        input_features=None,
+        audio_token_ranges=None,
         prompt_position_ids=None,
         position_id_delta=0,
         _measure_and_log_time=False,
@@ -795,6 +845,18 @@ class InferEngine(_infinilm.InferEngine):
                 tgt_sizes=tgt_sizes if iter == 0 else None,
                 image_grid_thw=image_grid_thw if iter == 0 else None,
                 image_req_ids=image_req_ids if iter == 0 else None,
+                visual_token_ranges=visual_token_ranges if iter == 0 else None,
+                image_position_ids=image_position_ids if iter == 0 else None,
+                input_features=input_features if iter == 0 else None,
+                audio_token_ranges=audio_token_ranges if iter == 0 else None,
+                static_attention_length=(
+                    initial_seqlen + generation_config.max_new_tokens
+                    if not self.enable_paged_attn
+                    and (
+                        image_position_ids is not None or audio_token_ranges is not None
+                    )
+                    else 0
+                ),
                 temperature=generation_config.temperature,
                 top_k=generation_config.top_k,
                 top_p=generation_config.top_p,

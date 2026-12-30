@@ -67,6 +67,15 @@ public:
         /// Preserve logits for every packed position for speculative/MTP callers.
         bool sample_all_positions{false};
         size_t logical_kv_upper_bound{0};
+
+        /// Per-image patch coordinates, in the same order as `pixel_values`.
+        std::optional<std::vector<infinilm::runtime::Tensor>> image_position_ids;
+        /// Valid feature frames for each audio clip, without padding.
+        std::optional<std::vector<infinilm::runtime::Tensor>> input_features;
+        /// Flattened [start, end) audio token ranges in the packed language sequence.
+        std::optional<std::vector<size_t>> audio_token_ranges;
+        /// Static per-request attention length, including the requested continuation.
+        size_t static_attention_length{0};
     };
 
     struct Output {

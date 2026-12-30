@@ -832,13 +832,16 @@ void RankWorker::thread_loop() {
                                 forward_context_.nsa_owner = proof;
                                 model_->prepare_paged_owner(forward_context_); // all layers BEFORE any input/device/raw write
                             }
+                            // Decode graphs have no inputs for patch coordinates or audio features.
+                            const bool has_media_inputs = local_args.image_position_ids || local_args.input_features || local_args.audio_token_ranges;
                             const char *eager_reason = !enable_graph_compiling_        ? "graphs_disabled"
                                                      : rank_info_.pp_size != 1         ? "pipeline_graph_not_supported"
                                                      : local_args.sample_all_positions ? "all_positions_not_compiled"
+                                                     : has_media_inputs                ? "media_inputs_not_compiled"
                                                                                        : "no_matching_plan";
                             // Packed all-position runs do not match the one-token-per-request
                             // output shape captured by the compiled decode graphs.
-                            if (!local_args.sample_all_positions && enable_graph_compiling_ && rank_info_.pp_size == 1) {
+                            if (!local_args.sample_all_positions && !has_media_inputs && enable_graph_compiling_ && rank_info_.pp_size == 1) {
                                 GraphCompiler::Compiled compiled{nullptr, nullptr};
                                 {
                                     const auto lookup_input = effective_args.to_model_input(
