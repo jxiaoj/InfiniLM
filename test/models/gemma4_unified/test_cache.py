@@ -20,7 +20,7 @@ def inspect_logits(logits):
     return (bits.astype(np.uint32) << 16).view(np.float32)
 
 
-def forward(model, ids, past):
+def forward(model, ids, past, **media):
     from infinilm import _core as core
 
     def i32(values):
@@ -38,6 +38,7 @@ def forward(model, ids, past):
         temperature=0.0,
         top_k=1,
         top_p=1.0,
+        **media,
     )
     logits = inspect_logits(result["logits"])
     assert np.isfinite(logits).all()

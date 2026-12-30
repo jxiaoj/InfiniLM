@@ -38,7 +38,7 @@ CAPTURES = {
     "auto &cache = context.kv_cache_vec[index];": INSPECT,
     "auto normalized = norm(x, w.input_norm, hidden);": 'inspect("norm", normalized);',
     "w.v), {}, spec.head_dim);": 'inspect("q", q); inspect("k", k); inspect("v", v);',
-    "spec.window, spec.rotary_dim, spec.theta);": 'inspect("attention", attended);',
+    "auto projected = norm(linear(runtime, attended, w.o), w.post_attention_norm, hidden);": 'inspect("attention", attended);',
     "w.post_ffn_norm, hidden);": 'inspect("ffn", down);',
     "w.scalar->data(), x->numel(), 0);": 'inspect("output", x);',
 }

@@ -122,6 +122,75 @@ def test_visibility(width, window, rotary, theta):
     torch.testing.assert_close(output, expected, rtol=0, atol=0)
 
 
+@pytest.mark.parametrize("spans", [[(1, 4)], [(1, 4), (5, 10)]])
+def test_visual_visibility(spans):
+    """Compare every query/key pair with the HF masks, including audio and text."""
+    import _gemma4_probe
+    import torch
+    from transformers.models.gemma4_unified.configuration_gemma4_unified import (
+        Gemma4UnifiedTextConfig,
+    )
+    from transformers.models.gemma4_unified.modeling_gemma4_unified import (
+        create_masks_for_vision_model,
+        get_block_sequence_ids_for_mask,
+    )
+
+    # A short window tests both boundaries even inside the second image.
+    config = Gemma4UnifiedTextConfig(sliding_window=4)
+    config._attn_implementation = "eager"
+    device = "cuda:0"
+    length = spans[-1][1] + 4
+    types = torch.zeros(1, length, dtype=torch.long, device=device)
+    types[0, -3:-1] = 3
+    visual_end = torch.zeros(length, dtype=torch.int32, device=device)
+    for start, end in spans:
+        types[0, start:end] = 1
+        visual_end[start:end] = end
+
+    pos = torch.arange(length, device=device)
+    masks = create_masks_for_vision_model(
+        config,
+        torch.zeros(1, length, 1, device=device, dtype=torch.bfloat16),
+        torch.ones_like(types),
+        None,
+        pos[None],
+        get_block_sequence_ids_for_mask(types, device),
+    )
+    for name, width, window, rotary, theta in [
+        ("sliding_attention", 256, config.sliding_window, 256, 10000.0),
+        ("full_attention", 512, 0, 128, 1000000.0),
+    ]:
+        # Equal scores and one-hot values expose the complete attention matrix.
+        qk = torch.zeros(length, 1, width, device=device, dtype=torch.bfloat16)
+        v = torch.eye(length, width, dtype=qk.dtype).to(device)
+        cache = torch.empty(2, 1, length, width, device=device, dtype=qk.dtype)
+        output = torch.empty_like(qk)
+        _gemma4_probe.attention(
+            torch.cuda.current_stream().cuda_stream,
+            qk.data_ptr(),
+            qk.data_ptr(),
+            v.data_ptr(),
+            pos.data_ptr(),
+            cache.data_ptr(),
+            output.data_ptr(),
+            length,
+            1,
+            1,
+            width,
+            length,
+            window,
+            rotary,
+            theta,
+            visual_end=visual_end.data_ptr(),
+        )
+        mask = masks[name][0, 0]
+        visible = mask if mask.dtype == torch.bool else mask == 0
+        expected = visible.float() / visible.sum(-1, keepdim=True)
+        torch.testing.assert_close(
+            output[:, 0, :length], expected.bfloat16(), atol=0, rtol=0
+        )
+
+
 @pytest.mark.parametrize(
     "width,rotary,theta", [(256, 256, 10000.0), (512, 128, 1000000.0)]
 )

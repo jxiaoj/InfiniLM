@@ -1,6 +1,8 @@
 """Check the actual 12B single-file checkpoint, including negative cases."""
 
+import ctypes
 import json
+import multiprocessing
 import os
 from pathlib import Path
 
@@ -31,6 +33,65 @@ def checkpoint():
 def test_inventory(checkpoint):
     groups = audit(*checkpoint)
     assert len(groups["text"]) == 666 and len(groups["media"]) == 11
+
+
+def _reject_incomplete_load():
+    from infinilm import _core as core
+    from infinilm.cache import StaticKVCacheConfig
+    from infinilm.infer_engine import InferEngine
+    from test_cache import forward
+
+    engine = InferEngine(
+        os.environ["MODEL_DIR"],
+        device=core.device("mars", 0),
+        cache_config=StaticKVCacheConfig(1, 4096),
+    )
+    with pytest.raises(RuntimeError, match="Missing key"):
+        engine.process_weights_after_loading()
+    with pytest.raises(RuntimeError, match="incomplete or failed weight load"):
+        forward(engine, [1], 0)
+
+
+def test_native_checkpoint(checkpoint):
+    from infinilm import _core as core
+    from test_media_contract import load_engine
+
+    # Isolate the failed engine and release its device storage before recovery.
+    child = multiprocessing.get_context("spawn").Process(target=_reject_incomplete_load)
+    child.start()
+    child.join()
+    assert child.exitcode == 0
+
+    config, header = checkpoint
+    audit(config, header)
+    model = Path(os.environ["MODEL_DIR"])
+    engine, _ = load_engine(model)
+    (state,) = engine.state_dict()
+    assert state.keys() == header.keys()
+    # Read only a small BF16 slice per tensor, including the tied embedding/head.
+    # These diagnostic reads never feed a forward pass.
+    # State entries belong to the rank worker. Do not run Tensor.to on another
+    # thread's runtime. The synchronous load has completed before this read.
+    copy = ctypes.CDLL("libhcruntime.so").hcMemcpy
+    copy.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
+    copy.restype = ctypes.c_int
+    device_to_host = 2
+    with (model / "model.safetensors").open("rb") as stream:
+        base = 8 + int.from_bytes(stream.read(8), "little")
+        for name, info in header.items():
+            weight = core.Tensor(state[name])
+            assert weight.device.type == "mars" and weight.dtype == core.bfloat16, name
+            assert list(weight.shape) == info["shape"] and weight.is_contiguous(), name
+            size = weight.numel()
+            count = min(size, 32)
+            start = (size - count) // 2
+            host = ctypes.create_string_buffer(2 * count)
+            status = copy(
+                host, weight.data_ptr() + 2 * start, 2 * count, device_to_host
+            )
+            assert status == 0, (name, status)
+            stream.seek(base + info["data_offsets"][0] + 2 * start)
+            assert host.raw == stream.read(2 * count), name
 
 
 @pytest.mark.parametrize(
